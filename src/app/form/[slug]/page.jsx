@@ -1,0 +1,1155 @@
+'use client';
+
+import { useState, useRef, useEffect } from 'react';
+import { useParams } from 'next/navigation';
+import { motion, AnimatePresence } from 'framer-motion';
+import { themes } from '@/lib/themes';
+import playlist from '@/app/studio/playlist.json';
+import { Flower2, Leaf, Clock, Heart, Music, Image as ImageIcon, Lock, CheckCircle2, Sparkles, Video, Star, Camera, Handshake, HeartHandshake } from 'lucide-react';
+
+export default function OrderForm() {
+  const params = useParams();
+  const slug = params?.slug || 'unknown';
+
+  const [step, setStep] = useState(1);
+  const [submitting, setSubmitting] = useState(false);
+  const [orderId, setOrderId] = useState(null);
+  const [showPlaylistModal, setShowPlaylistModal] = useState(false);
+  const [tempSelectedMusic, setTempSelectedMusic] = useState('');
+
+  const [data, setData] = useState({
+    sender: '',
+    recipient: '',
+    nickname: '',
+    moment: 'Ultah',
+    milestoneNumber: '',
+    recipientBirthdate: '',
+    relationship: '',
+    deadline: '',
+    theme: 'vintage-burgundy',
+    tone: ['Puitis'],
+    musicChoice: 'playlist', // 'playlist', 'request' or 'random'
+    music: '',
+    specialDate: '',
+    specialDateOccasion: '',
+    metaphorChoice: 'Seasons (4 Musim)',
+    reasonChoice: 'qualities',
+    customMoment: '',
+    message: '',
+  });
+
+  // Load from localStorage OR online draft on mount
+  useEffect(() => {
+    let mounted = true;
+    
+    // 1. Try local storage first (instant feel)
+    try {
+      const saved = localStorage.getItem(`loves-order-${slug}`);
+      if (saved) setData(JSON.parse(saved));
+    } catch { /* ignore */ }
+    
+    // 2. Fetch online draft as source of truth
+    fetch(`/api/drafts/${slug}`)
+      .then(res => res.ok ? res.json() : null)
+      .then(onlineDraft => {
+        if (!mounted || !onlineDraft) return;
+        setData(onlineDraft);
+        localStorage.setItem(`loves-order-${slug}`, JSON.stringify(onlineDraft));
+      })
+      .catch(() => {});
+      
+    return () => { mounted = false; };
+  }, [slug]);
+
+  // Save to localStorage AND online when data changes (debounced)
+  useEffect(() => {
+    try { localStorage.setItem(`loves-order-${slug}`, JSON.stringify(data)); } catch { /* ignore */ }
+    
+    const timer = setTimeout(() => {
+      fetch(`/api/drafts/${slug}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data)
+      }).catch(() => {});
+    }, 2000); // 2 second debounce
+
+    return () => clearTimeout(timer);
+  }, [data, slug]);
+
+  // Each item: { id, localUrl, remoteUrl, status, isVideo }
+  // status: 'uploading' | 'done' | 'error'
+  const [uploadedPhotos, setUploadedPhotos] = useState([]);
+  const [secretPhoto, setSecretPhoto] = useState(null);
+
+  const fileInputRef = useRef(null);
+  const secretInputRef = useRef(null);
+
+  const currentTheme = themes[data.theme] || themes['vintage-burgundy'];
+  
+  // Smooth scroll to top on step change
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [step]);
+
+  const update = (key, val) => setData(p => ({ ...p, [key]: val }));
+
+  const [validationError, setValidationError] = useState('');
+
+  const handleNext = () => {
+    setValidationError('');
+    if (step === 1 && (!data.sender || !data.recipient)) {
+      setValidationError('Mohon isi nama pengirim dan penerima.');
+      return;
+    }
+    if (step === 3 && !data.message) {
+      setValidationError('Mohon isi pesan utama yang ingin disampaikan.');
+      return;
+    }
+    setStep(s => Math.min(4, s + 1));
+  };
+
+  const handlePrev = () => setStep(s => Math.max(1, s - 1));
+
+  const compressImage = (file) => {
+    return new Promise((resolve) => {
+      if (!file.type.startsWith('image/')) return resolve(file);
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let { width, height } = img;
+        const MAX = 1200;
+        if (width > height && width > MAX) { height *= MAX / width; width = MAX; }
+        else if (height > MAX) { width *= MAX / height; height = MAX; }
+        canvas.width = width; canvas.height = height;
+        canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+        canvas.toBlob((b) => b ? resolve(new File([b], file.name, { type: 'image/jpeg' })) : resolve(file), 'image/jpeg', 0.8);
+      };
+      img.onerror = () => resolve(file);
+      img.src = URL.createObjectURL(file);
+    });
+  };
+
+  // Upload a single file immediately and update state
+  const uploadOneFile = async (file, id, isSecret) => {
+    const compressed = await compressImage(file);
+    const fd = new FormData();
+    fd.append('file', compressed);
+    fd.append('slug', slug);
+    try {
+      const res = await fetch('/api/upload-public', { method: 'POST', body: fd });
+      if (!res.ok) throw new Error('Upload failed');
+      const { url } = await res.json();
+      if (isSecret) {
+        setSecretPhoto(prev => prev && prev.id === id ? { ...prev, remoteUrl: url, status: 'done' } : prev);
+      } else {
+        setUploadedPhotos(prev => prev.map(p => p.id === id ? { ...p, remoteUrl: url, status: 'done' } : p));
+      }
+    } catch {
+      if (isSecret) {
+        setSecretPhoto(prev => prev && prev.id === id ? { ...prev, status: 'error' } : prev);
+      } else {
+        setUploadedPhotos(prev => prev.map(p => p.id === id ? { ...p, status: 'error' } : p));
+      }
+    }
+  };
+
+  const handleFileChange = (e, isSecret) => {
+    const selected = Array.from(e.target.files);
+    // Reset input so same file can be re-selected
+    e.target.value = '';
+    // Videos must be <= 15MB. Images will be compressed.
+    const validFiles = selected.filter(f => f.type.startsWith('image/') || f.size <= 15 * 1024 * 1024);
+    if (validFiles.length < selected.length) alert('Beberapa video diabaikan karena ukurannya lebih dari 15MB.');
+
+    if (isSecret) {
+      const file = validFiles[0];
+      if (!file) return;
+      const id = `secret-${Date.now()}`;
+      const item = { id, localUrl: URL.createObjectURL(file), remoteUrl: null, status: 'uploading', isVideo: file.type.startsWith('video/') };
+      setSecretPhoto(item);
+      uploadOneFile(file, id, true);
+    } else {
+      // Limit to max 15 total
+      setUploadedPhotos(prev => {
+        const slots = 15 - prev.length;
+        const toAdd = validFiles.slice(0, slots);
+        const newItems = toAdd.map((file, i) => {
+          const id = `photo-${Date.now()}-${i}`;
+          // Trigger upload after state update
+          setTimeout(() => uploadOneFile(file, id, false), 0);
+          return { id, localUrl: URL.createObjectURL(file), remoteUrl: null, status: 'uploading', isVideo: file.type.startsWith('video/') };
+        });
+        return [...prev, ...newItems];
+      });
+    }
+  };
+
+  const handleSubmit = async () => {
+    // Check if any uploads are still in progress
+    const stillUploading = uploadedPhotos.some(p => p.status === 'uploading') ||
+      (secretPhoto && secretPhoto.status === 'uploading');
+    if (stillUploading) {
+      alert('Foto masih dalam proses upload, mohon tunggu sebentar.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const photos = uploadedPhotos.filter(p => p.status === 'done').map(p => p.remoteUrl);
+      const secretPhotoUrl = secretPhoto?.status === 'done' ? secretPhoto.remoteUrl : null;
+      const payload = {
+        ...data,
+        slug,
+        photos,
+        secretPhoto: secretPhotoUrl,
+      };
+
+      const res = await fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      
+      const result = await res.json();
+      if (result.ok) {
+        setOrderId(result.orderId);
+        setStep(5); // Success screen
+        
+        // Delete the online draft so it disappears from Studio Live Drafts
+        fetch(`/api/drafts/${slug}`, { method: 'DELETE' }).catch(() => {});
+      } else {
+        alert(result.error || 'Terjadi kesalahan pada sistem.');
+      }
+    } catch (err) {
+      console.error(err);
+      alert('Gagal mengirim data. Silakan coba lagi.');
+    }
+    setSubmitting(false);
+  };
+
+  const STORY_CONCEPTS = [
+    { id: 'Flowers (Bunga)', icon: <Flower2 size={24} strokeWidth={1.5} />, title: 'Bunga (Flowers)', desc: 'Cocok untuk cerita cinta yang dirawat dan terus bertumbuh mekar.' },
+    { id: 'Seasons (4 Musim)', icon: <Leaf size={24} strokeWidth={1.5} />, title: 'Musim (Seasons)', desc: 'Menyoroti bagaimana kalian melewati masa senang dan sulit bersama.' },
+    { id: 'Time (Waktu)', icon: <Clock size={24} strokeWidth={1.5} />, title: 'Waktu (Time)', desc: 'Fokus pada detik, hari, dan tahun perjalanan yang telah dihabiskan.' },
+    { id: 'Keepsakes (Kenangan)', icon: <Heart size={24} strokeWidth={1.5} />, title: 'Kenangan (Keepsakes)', desc: 'Mengabadikan hal-hal kecil bermakna yang menjadi saksi cerita kalian.' }
+  ];
+
+  const REASON_THEMES = [
+    { id: 'qualities', icon: <Star size={24} strokeWidth={1.5} />, title: 'Sifat Spesial (Qualities)', desc: 'Hal-hal yang membuat dia begitu istimewa di mata kamu.' },
+    { id: 'moments', icon: <Camera size={24} strokeWidth={1.5} />, title: 'Momen Berharga (Moments)', desc: 'Kenangan-kenangan yang membentuk kisah cinta kalian.' },
+    { id: 'promises', icon: <HeartHandshake size={24} strokeWidth={1.5} />, title: 'Janji Setia (Promises)', desc: 'Hal-hal yang selalu kamu janjikan untuk dia.' },
+    { id: 'gratitude', icon: <Sparkles size={24} strokeWidth={1.5} />, title: 'Rasa Syukur (Gratitude)', desc: 'Segala hal yang kamu syukuri atas kehadiran dia.' },
+  ];
+
+  const TONES = ['Santai', 'Puitis', 'Indoglish', 'Full English'];
+  const MOMENTS = ['Ultah', 'Anniversary', 'LDR', 'Wisuda', 'Friendship', 'Just Because', 'Lainnya'];
+  const RELATIONSHIPS = ['Pasangan', 'Sahabat', 'Teman', 'Keluarga', 'Lainnya'];
+
+  return (
+    <div style={{
+      backgroundColor: currentTheme.bg,
+      color: currentTheme.text,
+      minHeight: '100vh',
+      fontFamily: 'var(--font-sans)',
+      transition: 'background-color 0.8s ease, color 0.8s ease',
+      padding: '3rem 1.5rem',
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'center'
+    }}>
+      
+      {/* Container */}
+      <div style={{
+        width: '100%',
+        maxWidth: '560px',
+        backgroundColor: 'rgba(255, 255, 255, 0.05)',
+        backdropFilter: 'blur(16px)',
+        border: '1px solid rgba(255, 255, 255, 0.1)',
+        borderRadius: '24px',
+        padding: '2.5rem',
+        boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+        position: 'relative',
+        overflow: 'hidden'
+      }}>
+        
+        {/* Header */}
+        {step < 5 && (
+          <div style={{ textAlign: 'center', marginBottom: '3rem' }}>
+            <h1 style={{ fontFamily: 'var(--font-serif)', fontSize: '2rem', fontWeight: 400, margin: '0 0 0.5rem 0', fontStyle: 'italic' }}>
+              Digital Atelier
+            </h1>
+            <p style={{ fontSize: '0.85rem', opacity: 0.7, letterSpacing: '0.05em', textTransform: 'uppercase' }}>
+              Order Form • Step {step} of 4
+            </p>
+            <div style={{ display: 'flex', gap: '4px', marginTop: '1.5rem', justifyContent: 'center' }}>
+              {[1, 2, 3, 4].map(i => (
+                <div key={i} style={{
+                  height: '3px',
+                  width: '32px',
+                  borderRadius: '2px',
+                  backgroundColor: currentTheme.text,
+                  opacity: step >= i ? 1 : 0.2,
+                  transition: 'opacity 0.4s'
+                }} />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* --- STEP 1: BASICS --- */}
+        {step === 1 && (
+          <div style={{ animation: 'fadeIn 0.5s ease-out' }}>
+            <h2 style={{ fontSize: '1.25rem', marginBottom: '2rem', fontWeight: 500 }}>Tentang Kalian</h2>
+            
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', opacity: 0.7, marginBottom: '0.5rem' }}>Dari (Nama Anda)</label>
+                <input 
+                  value={data.sender} onChange={e => update('sender', e.target.value)} 
+                  placeholder="Misal: Budi"
+                  style={{ width: '100%', background: 'transparent', border: 'none', borderBottom: `1px solid ${currentTheme.text}40`, color: 'inherit', padding: '0.5rem 0', fontSize: '1rem', outline: 'none', transition: 'border-color 0.3s' }}
+                  onFocus={(e) => e.target.style.borderColor = currentTheme.text}
+                  onBlur={(e) => e.target.style.borderColor = `${currentTheme.text}40`}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', opacity: 0.7, marginBottom: '0.5rem' }}>Untuk (Nama Lengkap / Nama Pendek)</label>
+                <input 
+                  value={data.recipient} onChange={e => update('recipient', e.target.value)} 
+                  placeholder="Misal: Nadia Aulia"
+                  style={{ width: '100%', background: 'transparent', border: 'none', borderBottom: `1px solid ${currentTheme.text}40`, color: 'inherit', padding: '0.5rem 0', fontSize: '1rem', outline: 'none', transition: 'border-color 0.3s' }}
+                  onFocus={(e) => e.target.style.borderColor = currentTheme.text}
+                  onBlur={(e) => e.target.style.borderColor = `${currentTheme.text}40`}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', opacity: 0.7, marginBottom: '0.25rem' }}>Panggilan Sayang <span style={{ opacity: 0.5 }}>(Opsional)</span></label>
+                <p style={{ fontSize: '0.75rem', opacity: 0.5, marginBottom: '0.5rem', lineHeight: 1.4 }}>Panggilan spesial yang biasa kamu sebut (misal: sayang, cinta, beb, dll)</p>
+                <input 
+                  value={data.nickname} onChange={e => update('nickname', e.target.value)} 
+                  placeholder="Misal: Sayang, Beb, Cinta..."
+                  style={{ width: '100%', background: 'transparent', border: 'none', borderBottom: `1px solid ${currentTheme.text}40`, color: 'inherit', padding: '0.5rem 0', fontSize: '1rem', outline: 'none', transition: 'border-color 0.3s' }}
+                  onFocus={(e) => e.target.style.borderColor = currentTheme.text}
+                  onBlur={(e) => e.target.style.borderColor = `${currentTheme.text}40`}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', opacity: 0.7, marginBottom: '1rem' }}>Momen Spesial</label>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                  {MOMENTS.map(m => (
+                    <button 
+                      key={m} 
+                      onClick={() => update('moment', m)}
+                      style={{ 
+                        padding: '0.6rem 1.2rem', borderRadius: '30px', fontSize: '0.85rem', cursor: 'pointer', transition: 'all 0.3s',
+                        background: data.moment === m ? currentTheme.text : 'transparent',
+                        color: data.moment === m ? currentTheme.bg : currentTheme.text,
+                        border: `1px solid ${data.moment === m ? currentTheme.text : currentTheme.text + '40'}`
+                      }}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+
+                {data.moment === 'Lainnya' && (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    transition={{ duration: 0.3 }}
+                    style={{ marginTop: '1rem', overflow: 'hidden' }}
+                  >
+                    <input
+                      value={data.customMoment || ''}
+                      onChange={e => update('customMoment', e.target.value)}
+                      placeholder="Tulis momen spesialmu di sini... (cth: Hari pertama kenalan)"
+                      style={{
+                        width: '100%', background: 'transparent', border: 'none',
+                        borderBottom: `1px solid ${currentTheme.text}40`, color: 'inherit',
+                        padding: '0.5rem 0', fontSize: '0.95rem', outline: 'none',
+                        transition: 'border-color 0.3s'
+                      }}
+                      onFocus={e => e.target.style.borderColor = currentTheme.text}
+                      onBlur={e => e.target.style.borderColor = `${currentTheme.text}40`}
+                    />
+                  </motion.div>
+                )}
+
+                {(data.moment === 'Ultah' || data.moment === 'Anniversary') && (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    transition={{ duration: 0.3 }}
+                    style={{ marginTop: '1.25rem', overflow: 'hidden' }}
+                  >
+                    <label style={{ display: 'block', fontSize: '0.8rem', opacity: 0.7, marginBottom: '0.5rem' }}>
+                      {data.moment === 'Ultah' ? 'Ulang Tahun ke berapa? (Opsional)' : 'Anniversary ke berapa? (Opsional)'}
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={data.milestoneNumber || ''}
+                      onChange={e => update('milestoneNumber', e.target.value)}
+                      placeholder={data.moment === 'Ultah' ? 'Cth: 18, 20, 21...' : 'Cth: 1, 2, 5...'}
+                      style={{
+                        width: '100%', background: 'transparent', border: 'none',
+                        borderBottom: `1px solid ${currentTheme.text}40`, color: 'inherit',
+                        padding: '0.5rem 0', fontSize: '0.95rem', outline: 'none',
+                        transition: 'border-color 0.3s'
+                      }}
+                      onFocus={e => e.target.style.borderColor = currentTheme.text}
+                      onBlur={e => e.target.style.borderColor = `${currentTheme.text}40`}
+                    />
+                  </motion.div>
+                )}
+
+                {/* Tanggal Lahir Penerima — hanya muncul kalau Ultah */}
+                {data.moment === 'Ultah' && (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    transition={{ duration: 0.3 }}
+                    style={{ marginTop: '1.25rem', overflow: 'hidden' }}
+                  >
+                    <label style={{ display: 'block', fontSize: '0.8rem', opacity: 0.7, marginBottom: '0.5rem' }}>
+                      Tanggal Lahir Penerima (Opsional)
+                    </label>
+                    <input
+                      type="date"
+                      value={data.recipientBirthdate || ''}
+                      onChange={e => update('recipientBirthdate', e.target.value)}
+                      style={{
+                        width: '100%', background: 'transparent', border: 'none',
+                        borderBottom: `1px solid ${currentTheme.text}40`, color: 'inherit',
+                        padding: '0.5rem 0', fontSize: '0.95rem', outline: 'none',
+                        transition: 'border-color 0.3s'
+                      }}
+                      onFocus={e => e.target.style.borderColor = currentTheme.text}
+                      onBlur={e => e.target.style.borderColor = `${currentTheme.text}40`}
+                    />
+                    <p style={{ fontSize: '0.72rem', opacity: 0.5, marginTop: '0.3rem', marginBottom: 0 }}>
+                      Digunakan untuk menghitung berapa tahun perjalanan hidup penerima.
+                    </p>
+                  </motion.div>
+                )}
+
+                {/* Tanggal Penting — disembunyikan jika Ultah karena sudah ada input Tanggal Lahir Penerima */}
+                {data.moment !== 'Ultah' && (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    transition={{ duration: 0.3 }}
+                    style={{ marginTop: '1.25rem', overflow: 'hidden' }}
+                  >
+                    <label style={{ display: 'block', fontSize: '0.8rem', opacity: 0.7, marginBottom: '0.5rem' }}>
+                      {data.moment === 'Anniversary' ? 'Tanggal Anniversary (Opsional)' : 'Tanggal Penting (Opsional)'}
+                    </label>
+                    <input 
+                      type="date"
+                      value={data.specialDate || ''} 
+                      onChange={e => update('specialDate', e.target.value)} 
+                      style={{ 
+                        width: '100%', background: 'transparent', border: 'none', 
+                        borderBottom: `1px solid ${currentTheme.text}40`, color: 'inherit', 
+                        padding: '0.5rem 0', fontSize: '0.95rem', outline: 'none', 
+                        transition: 'border-color 0.3s' 
+                      }}
+                      onFocus={e => e.target.style.borderColor = currentTheme.text}
+                      onBlur={e => e.target.style.borderColor = `${currentTheme.text}40`}
+                    />
+                  </motion.div>
+                )}
+
+                {data.specialDate && data.moment === 'Lainnya' && (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    transition={{ duration: 0.3 }}
+                    style={{ marginTop: '1rem', overflow: 'hidden' }}
+                  >
+                    <label style={{ display: 'block', fontSize: '0.8rem', opacity: 0.7, marginBottom: '0.5rem' }}>Nama Momen / Acara (Opsional)</label>
+                    <input 
+                      type="text"
+                      value={data.specialDateOccasion || ''} 
+                      onChange={e => update('specialDateOccasion', e.target.value)} 
+                      placeholder="Cth: Hari pertama kenalan, Wisuda, dll..."
+                      style={{ 
+                        width: '100%', background: 'transparent', border: 'none', 
+                        borderBottom: `1px solid ${currentTheme.text}40`, color: 'inherit', 
+                        padding: '0.5rem 0', fontSize: '0.95rem', outline: 'none',
+                        transition: 'border-color 0.3s'
+                      }}
+                      onFocus={e => e.target.style.borderColor = currentTheme.text}
+                      onBlur={e => e.target.style.borderColor = `${currentTheme.text}40`}
+                    />
+                  </motion.div>
+                )}
+              </div>
+
+              {/* Hubungan Pengirim ke Penerima */}
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', opacity: 0.7, marginBottom: '0.75rem' }}>Kamu dan {data.recipient || 'penerima'} adalah...</label>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                  {RELATIONSHIPS.map(r => (
+                    <button
+                      key={r}
+                      onClick={() => update('relationship', r)}
+                      style={{
+                        padding: '0.5rem 1.1rem', borderRadius: '30px', fontSize: '0.82rem', cursor: 'pointer', transition: 'all 0.3s',
+                        background: data.relationship === r ? currentTheme.text : 'transparent',
+                        color: data.relationship === r ? currentTheme.bg : currentTheme.text,
+                        border: `1px solid ${data.relationship === r ? currentTheme.text : currentTheme.text + '40'}`
+                      }}
+                    >
+                      {r}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              </div>
+          </div>
+        )}
+
+        {/* --- STEP 2: VIBE & STYLE --- */}
+        {step === 2 && (
+          <div style={{ animation: 'fadeIn 0.5s ease-out' }}>
+            <h2 style={{ fontSize: '1.25rem', marginBottom: '2rem', fontWeight: 500 }}>Gaya & Suasana</h2>
+            
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', opacity: 0.7, marginBottom: '1rem' }}>Pilih Palet Warna</label>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(100px, 1fr))', gap: '12px' }}>
+                  {Object.entries(themes).map(([key, t]) => (
+                    <button 
+                      key={key}
+                      onClick={() => update('theme', key)}
+                      style={{
+                        padding: '1rem 0.5rem', borderRadius: '16px', cursor: 'pointer', border: 'none', transition: 'transform 0.2s',
+                        background: t.bg, color: t.text,
+                        boxShadow: data.theme === key ? `0 0 0 2px ${currentTheme.bg}, 0 0 0 4px ${currentTheme.text}` : '0 4px 6px rgba(0,0,0,0.1)',
+                        transform: data.theme === key ? 'scale(0.95)' : 'scale(1)'
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'center', gap: '4px', marginBottom: '8px' }}>
+                        <div style={{ width: '12px', height: '12px', borderRadius: '50%', background: t.accent }} />
+                        <div style={{ width: '12px', height: '12px', borderRadius: '50%', background: t.text }} />
+                      </div>
+                      <div style={{ fontSize: '0.7rem', fontWeight: 500 }}>{t.name}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Metaphor section hidden — no longer used */}
+
+              <div style={{ marginBottom: '2rem' }}>
+                <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, marginBottom: '0.2rem' }}>Tema Bagian Alasan Cinta</label>
+                <p style={{ fontSize: '0.75rem', opacity: 0.7, marginBottom: '1.25rem', lineHeight: 1.4 }}>Pilih tema untuk kartu-kartu alasan kenapa kamu mencintai dia.</p>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px' }}>
+                  {REASON_THEMES.map(theme => {
+                    const isSelected = data.reasonChoice === theme.id;
+                    return (
+                      <button 
+                        key={theme.id} 
+                        onClick={() => update('reasonChoice', theme.id)}
+                        type="button"
+                        style={{ 
+                          padding: '1.25rem 1rem', 
+                          borderRadius: '12px', 
+                          cursor: 'pointer', 
+                          transition: 'all 0.3s ease',
+                          background: isSelected ? currentTheme.text : 'rgba(255, 255, 255, 0.03)',
+                          color: isSelected ? currentTheme.bg : currentTheme.text,
+                          border: `1px solid ${isSelected ? currentTheme.text : currentTheme.text + '30'}`,
+                          textAlign: 'left',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '0.5rem'
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                          <span>{theme.icon}</span>
+                          <span style={{ fontSize: '0.9rem', fontWeight: 600 }}>{theme.title}</span>
+                        </div>
+                        <span style={{ fontSize: '0.75rem', lineHeight: 1.4, opacity: isSelected ? 0.9 : 0.6 }}>
+                          {theme.desc}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', opacity: 0.7, marginBottom: '1rem' }}>Gaya Bahasa Penulisan (Bisa pilih lebih dari satu)</label>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                  {TONES.map(m => {
+                    const isSelected = Array.isArray(data.tone) ? data.tone.includes(m) : data.tone === m;
+                    return (
+                      <button 
+                        key={m} 
+                        onClick={() => {
+                          let current = Array.isArray(data.tone) ? [...data.tone] : [data.tone];
+                          if (isSelected) {
+                            current = current.filter(t => t !== m);
+                            if (current.length === 0) current = [m]; // Ensure at least one is selected
+                          } else {
+                            current.push(m);
+                          }
+                          update('tone', current);
+                        }}
+                        style={{ 
+                          padding: '0.5rem 1rem', borderRadius: '8px', fontSize: '0.8rem', cursor: 'pointer', transition: 'all 0.3s',
+                          background: isSelected ? currentTheme.text + '20' : 'transparent',
+                          color: currentTheme.text,
+                          border: `1px solid ${isSelected ? currentTheme.text : 'transparent'}`
+                        }}
+                      >
+                        {m}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* --- STEP 3: THE MESSAGE --- */}
+        {step === 3 && (
+          <div style={{ animation: 'fadeIn 0.5s ease-out' }}>
+            <h2 style={{ fontSize: '1.25rem', marginBottom: '1rem', fontWeight: 500 }}>Pesan Utama</h2>
+            <p style={{ fontSize: '0.85rem', opacity: 0.7, marginBottom: '2rem', lineHeight: 1.6 }}>
+              Ceritakan saja intinya secara santai. Tim *copywriter* kami yang akan mengubahnya menjadi kalimat yang sangat puitis dan indah.
+              <br /><br />
+              <strong>Hint:</strong> Semakin banyak pesan / cerita yang kamu bagikan, maka akan semakin personal dan istimewa hasil gift-nya nanti ✨
+            </p>
+            
+            <textarea 
+              value={data.message} 
+              onChange={e => update('message', e.target.value)} 
+              placeholder="Contoh: Makasih ya udah sabar ngadepin aku yang kadang egois. Aku cuma mau bilang kalau aku beruntung banget punya kamu..."
+              style={{ 
+                width: '100%', minHeight: '200px', background: 'rgba(0,0,0,0.1)', border: `1px solid ${currentTheme.text}40`, 
+                borderRadius: '12px', color: 'inherit', padding: '1rem', fontSize: '1rem', outline: 'none', resize: 'vertical', lineHeight: 1.6
+              }}
+            />
+
+            <div style={{ marginTop: '2rem' }}>
+              <label style={{ display: 'block', fontSize: '0.8rem', opacity: 0.7, marginBottom: '1rem' }}>Lagu Latar (Backsound)</label>
+              
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem', marginBottom: '1.5rem' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem' }}>
+                  <input type="radio" checked={data.musicChoice === 'playlist'} onChange={() => {update('musicChoice', 'playlist'); update('music', '');}} style={{ accentColor: currentTheme.text }} />
+                  Pilih dari Playlist
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem' }}>
+                  <input type="radio" checked={data.musicChoice === 'request'} onChange={() => update('musicChoice', 'request')} style={{ accentColor: currentTheme.text }} />
+                  Request Lagu Lain
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem' }}>
+                  <input type="radio" checked={data.musicChoice === 'random'} onChange={() => {update('musicChoice', 'random'); update('music', '');}} style={{ accentColor: currentTheme.text }} />
+                  Biar Tim Pilihkan
+                </label>
+              </div>
+              
+              {data.musicChoice === 'playlist' && (
+                <div style={{ marginTop: '0.5rem' }}>
+                  {data.music ? (
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(0,0,0,0.05)', padding: '0.75rem 1rem', borderRadius: '12px', border: `1px solid ${currentTheme.text}30` }}>
+                      <div style={{ fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <Music size={16} strokeWidth={2} opacity={0.8} />
+                        <div><strong>{data.music.split(' - ')[0]}</strong> <span style={{ opacity: 0.7 }}>- {data.music.split(' - ')[1]}</span></div>
+                      </div>
+                      <button onClick={() => { setTempSelectedMusic(data.music); setShowPlaylistModal(true); }} style={{ background: 'transparent', border: 'none', color: currentTheme.text, fontSize: '0.8rem', textDecoration: 'underline', cursor: 'pointer' }}>Ganti</button>
+                    </div>
+                  ) : (
+                    <button 
+                      onClick={() => { setTempSelectedMusic(''); setShowPlaylistModal(true); }}
+                      style={{ 
+                        width: '100%', padding: '1rem', background: 'rgba(0,0,0,0.05)', border: `1px dashed ${currentTheme.text}60`, 
+                        borderRadius: '12px', color: currentTheme.text, fontSize: '0.9rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem'
+                      }}
+                    >
+                      <Music size={18} strokeWidth={2} /> Buka Daftar Playlist Kami
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {data.musicChoice === 'request' && (
+                <input 
+                  value={data.music} onChange={e => update('music', e.target.value)} 
+                  placeholder="Misal: Sempurna - Andra & The Backbone"
+                  style={{ width: '100%', background: 'transparent', border: 'none', borderBottom: `1px solid ${currentTheme.text}40`, color: 'inherit', padding: '0.5rem 0', fontSize: '1rem', outline: 'none' }}
+                />
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* --- STEP 4: MEMORIES (MEDIA) --- */}
+        {step === 4 && (
+          <div style={{ animation: 'fadeIn 0.5s ease-out' }}>
+            <h2 style={{ fontSize: '1.25rem', marginBottom: '1rem', fontWeight: 500 }}>Galeri Kenangan</h2>
+            <p style={{ fontSize: '0.85rem', opacity: 0.7, marginBottom: '2rem', lineHeight: 1.6 }}>
+              Bagikan momen-momen terbaik kalian. Kami akan menatanya ke dalam galeri digital yang cantik.
+            </p>
+            
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '2.5rem' }}>
+              
+              {/* Main Gallery — Instant Upload */}
+              <div>
+                <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: '1rem' }}>
+                  <span style={{ fontSize: '0.9rem', fontWeight: 500 }}>Galeri Foto/Video</span>
+                  <span style={{ fontSize: '0.75rem', opacity: 0.6 }}>
+                    {uploadedPhotos.filter(p => p.status === 'done').length} / 15 Tersimpan
+                  </span>
+                </label>
+
+                {/* Thumbnail grid */}
+                {uploadedPhotos.length > 0 && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px', marginBottom: '1rem' }}>
+                    {uploadedPhotos.map((item) => (
+                      <div key={item.id} style={{ position: 'relative', aspectRatio: '1', borderRadius: '10px', overflow: 'hidden', background: 'rgba(0,0,0,0.2)' }}>
+                        {/* Preview */}
+                        {item.isVideo ? (
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', fontSize: '0.65rem', opacity: 0.7, flexDirection: 'column', gap: '4px' }}>
+                            <Video size={20} strokeWidth={1.5} />
+                            <span>VIDEO</span>
+                          </div>
+                        ) : (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={item.localUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                        )}
+
+                        {/* Uploading overlay — spinner */}
+                        {item.status === 'uploading' && (
+                          <div style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                            <div style={{ width: '22px', height: '22px', border: '2px solid rgba(255,255,255,0.3)', borderTopColor: '#fff', borderRadius: '50%', animation: 'spin 0.8s linear infinite' }} />
+                          </div>
+                        )}
+
+                        {/* Done overlay — checkmark */}
+                        {item.status === 'done' && (
+                          <div style={{ position: 'absolute', bottom: '4px', right: '4px', background: 'rgba(34,197,94,0.9)', borderRadius: '50%', width: '18px', height: '18px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                            <svg width="10" height="10" viewBox="0 0 12 12" fill="none"><path d="M2 6l3 3 5-5" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                          </div>
+                        )}
+
+                        {/* Error overlay — retry */}
+                        {item.status === 'error' && (
+                          <div style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '4px' }}>
+                            <span style={{ fontSize: '0.6rem', color: '#f87171' }}>Gagal</span>
+                            <button
+                              style={{ fontSize: '0.6rem', background: 'rgba(255,255,255,0.15)', border: '1px solid rgba(255,255,255,0.3)', color: '#fff', borderRadius: '4px', padding: '2px 6px', cursor: 'pointer' }}
+                              onClick={() => setUploadedPhotos(prev => prev.filter(p => p.id !== item.id))}
+                            >
+                              Hapus
+                            </button>
+                          </div>
+                        )}
+
+                        {/* Delete button (top-right) — always visible on done */}
+                        {item.status === 'done' && (
+                          <button
+                            onClick={() => setUploadedPhotos(prev => prev.filter(p => p.id !== item.id))}
+                            style={{ position: 'absolute', top: '3px', right: '3px', width: '20px', height: '20px', borderRadius: '50%', background: 'rgba(0,0,0,0.6)', border: 'none', color: '#fff', fontSize: '11px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1 }}
+                            title="Hapus foto ini"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Add more button */}
+                {uploadedPhotos.length < 15 && (
+                  <button
+                    onClick={() => fileInputRef.current?.click()}
+                    style={{
+                      width: '100%', padding: '0.85rem', border: `1px dashed ${currentTheme.text}50`,
+                      borderRadius: '12px', background: 'rgba(0,0,0,0.04)', color: currentTheme.text,
+                      cursor: 'pointer', fontSize: '0.85rem', display: 'flex', alignItems: 'center',
+                      justifyContent: 'center', gap: '8px', transition: 'background 0.2s'
+                    }}
+                    onMouseEnter={e => e.currentTarget.style.background = 'rgba(0,0,0,0.09)'}
+                    onMouseLeave={e => e.currentTarget.style.background = 'rgba(0,0,0,0.04)'}
+                  >
+                    <ImageIcon size={18} strokeWidth={1.5} />
+                    {uploadedPhotos.length === 0 ? 'Pilih Foto / Video (maks. 15)' : '+ Tambah Foto / Video Lagi'}
+                  </button>
+                )}
+                <input type="file" multiple accept="image/*,video/mp4" ref={fileInputRef} style={{ display: 'none' }} onChange={(e) => handleFileChange(e, false)} />
+                <p style={{ fontSize: '0.72rem', opacity: 0.5, marginTop: '0.5rem', textAlign: 'center' }}>Video maks. 15MB. Foto akan dikompres otomatis.</p>
+              </div>
+
+              {/* Secret Ending — Instant Upload */}
+              <div style={{ animation: 'fadeIn 0.5s ease-out', animationDelay: '0.2s', animationFillMode: 'both' }}>
+                <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: '1rem' }}>
+                  <span style={{ fontSize: '0.9rem', fontWeight: 500 }}>Foto/Video Kejutan Akhir</span>
+                  <span style={{ fontSize: '0.75rem', opacity: 0.6 }}>Optional</span>
+                </label>
+
+                <div
+                  onClick={() => secretInputRef.current?.click()}
+                  style={{
+                    border: `1px dashed ${secretPhoto ? currentTheme.text : currentTheme.text + '60'}`,
+                    borderRadius: '16px', padding: '1.5rem 1rem',
+                    textAlign: 'center', cursor: 'pointer',
+                    background: secretPhoto?.status === 'done' ? currentTheme.text + '10' : 'rgba(0,0,0,0.05)',
+                    position: 'relative', overflow: 'hidden'
+                  }}
+                >
+                  {secretPhoto ? (
+                    <div style={{ position: 'relative', width: '100%', aspectRatio: '16/9', borderRadius: '8px', overflow: 'hidden', background: 'rgba(0,0,0,0.2)' }}>
+                      {/* Preview */}
+                      {secretPhoto.isVideo ? (
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', fontSize: '0.9rem', fontWeight: 500, gap: '8px' }}>
+                          <Video size={20} strokeWidth={2} opacity={0.8} /> VIDEO TERPILIH
+                        </div>
+                      ) : (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={secretPhoto.localUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                      )}
+
+                      {/* Spinner overlay */}
+                      {secretPhoto.status === 'uploading' && (
+                        <div style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: '8px' }}>
+                          <div style={{ width: '26px', height: '26px', border: '2px solid rgba(255,255,255,0.3)', borderTopColor: '#fff', borderRadius: '50%', animation: 'spin 0.8s linear infinite' }} />
+                          <span style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.7)' }}>Menyimpan...</span>
+                        </div>
+                      )}
+
+                      {/* Done badge */}
+                      {secretPhoto.status === 'done' && (
+                        <div style={{ position: 'absolute', top: '6px', right: '6px', background: 'rgba(34,197,94,0.9)', borderRadius: '50%', width: '22px', height: '22px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                          <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 6l3 3 5-5" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                        </div>
+                      )}
+
+                      {/* Hover to change */}
+                      <div style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: 0, transition: 'opacity 0.2s' }} onMouseEnter={e => e.currentTarget.style.opacity = 1} onMouseLeave={e => e.currentTarget.style.opacity = 0}>
+                        <span style={{ color: '#fff', fontSize: '0.85rem', fontWeight: 500 }}>Klik untuk mengganti</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div style={{ marginBottom: '0.5rem', display: 'flex', justifyContent: 'center' }}>
+                        <Lock size={48} strokeWidth={1} opacity={0.7} />
+                      </div>
+                      <div style={{ fontSize: '0.85rem' }}>Pilih foto / video spesial untuk kejutan di akhir</div>
+                    </>
+                  )}
+                </div>
+
+                {/* Remove secret photo */}
+                {secretPhoto && secretPhoto.status === 'done' && (
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setSecretPhoto(null); }}
+                    style={{ marginTop: '0.5rem', background: 'transparent', border: 'none', color: currentTheme.text, opacity: 0.5, fontSize: '0.78rem', cursor: 'pointer', display: 'block', width: '100%', textAlign: 'center' }}
+                  >
+                    Hapus foto kejutan
+                  </button>
+                )}
+                <input type="file" accept="image/*,video/mp4" ref={secretInputRef} style={{ display: 'none' }} onChange={(e) => handleFileChange(e, true)} />
+              </div>
+
+              {/* Deadline — di sini sebelum submit */}
+              <div style={{ marginTop: '1rem', paddingTop: '1.5rem', borderTop: `1px solid ${currentTheme.text}15` }}>
+                <label style={{ display: 'block', fontSize: '0.9rem', fontWeight: 500, marginBottom: '0.4rem' }}>⏰ Kapan gift harus jadi? (Opsional)</label>
+                <p style={{ fontSize: '0.78rem', opacity: 0.55, marginBottom: '0.75rem', lineHeight: 1.5 }}>
+                  Beri tahu kami jika ada deadline agar kami bisa memprioritaskan pesananmu.
+                </p>
+                <input
+                  type="datetime-local"
+                  value={data.deadline || ''}
+                  onChange={e => update('deadline', e.target.value)}
+                  style={{
+                    width: '100%', background: 'transparent', border: 'none',
+                    borderBottom: `1px solid ${currentTheme.text}40`, color: 'inherit',
+                    padding: '0.5rem 0', fontSize: '0.95rem', outline: 'none',
+                    transition: 'border-color 0.3s'
+                  }}
+                  onFocus={e => e.target.style.borderColor = currentTheme.text}
+                  onBlur={e => e.target.style.borderColor = `${currentTheme.text}40`}
+                />
+              </div>
+
+            </div>
+          </div>
+        )}
+
+        {/* Navigation Buttons */}
+        {step < 5 && (
+          <div style={{ marginTop: '3rem', paddingTop: '1.5rem', borderTop: `1px solid ${currentTheme.text}20` }}>
+            {/* Inline validation error */}
+            {validationError && (
+              <div style={{
+                background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.3)',
+                borderRadius: '10px', padding: '0.6rem 1rem', marginBottom: '1rem',
+                fontSize: '0.82rem', color: '#f87171', textAlign: 'center'
+              }}>
+                ⚠️ {validationError}
+              </div>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <button
+                onClick={handlePrev}
+                disabled={submitting || step === 1}
+                style={{
+                  background: 'transparent', border: 'none', color: currentTheme.text, fontSize: '0.9rem',
+                  fontWeight: 500, cursor: step === 1 ? 'default' : 'pointer', opacity: step === 1 ? 0 : 0.7,
+                  padding: '0.8rem 1rem', minHeight: '44px', touchAction: 'manipulation'
+                }}
+              >
+                ← Kembali
+              </button>
+
+              {step < 4 ? (
+                <button
+                  onClick={handleNext}
+                  style={{
+                    background: currentTheme.text, color: currentTheme.bg, border: 'none',
+                    padding: '0.8rem 2rem', borderRadius: '30px', fontSize: '0.9rem',
+                    fontWeight: 600, cursor: 'pointer', minHeight: '44px', minWidth: '140px',
+                    touchAction: 'manipulation', WebkitTapHighlightColor: 'transparent',
+                    userSelect: 'none'
+                  }}
+                >
+                  Selanjutnya →
+                </button>
+              ) : (
+                <button
+                  onClick={handleSubmit} disabled={submitting}
+                  style={{
+                    background: currentTheme.text, color: currentTheme.bg, border: 'none',
+                    padding: '0.8rem 2.5rem', borderRadius: '30px', fontSize: '0.9rem',
+                    fontWeight: 600, cursor: submitting ? 'wait' : 'pointer',
+                    opacity: submitting ? 0.7 : 1, minHeight: '44px',
+                    touchAction: 'manipulation', WebkitTapHighlightColor: 'transparent'
+                  }}
+                >
+                  {submitting ? 'Mengirim Data...' : 'Selesai & Kirim'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* --- STEP 5: SUCCESS --- */}
+        {step === 5 && (
+          <div style={{ textAlign: 'center', padding: '2rem 0', animation: 'fadeIn 0.8s ease-out' }}>
+            <div style={{ marginBottom: '1.5rem', display: 'flex', justifyContent: 'center' }}>
+              <Sparkles size={64} strokeWidth={1} opacity={0.8} />
+            </div>
+            <h2 style={{ fontSize: '1.75rem', marginBottom: '0.75rem', fontFamily: 'var(--font-serif)', fontStyle: 'italic' }}>
+              Sempurna!
+            </h2>
+            <p style={{ fontSize: '0.9rem', opacity: 0.8, marginBottom: '1.5rem', lineHeight: 1.6 }}>
+              Data kamu sudah kami terima dengan sepenuh hati.<br/>
+              Satu langkah lagi — beritahu kami lewat WhatsApp agar<br/>
+              kado untuk <strong>{data.recipient}</strong> segera kami proses. 🌸
+            </p>
+
+            <div style={{ background: 'rgba(0,0,0,0.1)', padding: '1.25rem 1.5rem', borderRadius: '16px', display: 'inline-block', minWidth: '200px', marginBottom: '1.75rem' }}>
+              <div style={{ fontSize: '0.7rem', opacity: 0.6, marginBottom: '0.4rem', textTransform: 'uppercase', letterSpacing: '0.08em' }}>ID Pesanan Anda</div>
+              <div style={{ fontSize: '1.4rem', fontFamily: 'monospace', fontWeight: 'bold', letterSpacing: '0.05em' }}>{orderId}</div>
+            </div>
+
+            {/* WhatsApp CTA Button */}
+            <div style={{ marginBottom: '1rem' }}>
+              <a
+                href={`https://wa.me/6289602203266?text=${encodeURIComponent(
+                  `Halo forgetzstudio! 🎁\n\nSaya sudah selesai mengisi form Memoria.\n\n` +
+                  `📋 *Detail Pesanan:*\n` +
+                  `• Order ID: ${orderId}\n` +
+                  `• Dari: ${data.sender}${data.relationship ? ` (${data.relationship})` : ''}\n` +
+                  `• Untuk: ${data.recipient}${data.nickname ? ` (Panggilan: ${data.nickname})` : ''}\n` +
+                  `• Momen: ${data.moment}${data.milestoneNumber ? ` (ke-${data.milestoneNumber})` : ''}\n` +
+                  (data.recipientBirthdate ? `• Tgl Lahir Penerima: ${data.recipientBirthdate}\n` : '') +
+                  (data.deadline ? `• ⏰ Deadline: ${new Date(data.deadline).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })}\n` : '') +
+                  `\nMohon segera diproses ya. Terima kasih! 🌸`
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                  padding: '14px 28px',
+                  background: '#25D366',
+                  color: '#fff',
+                  borderRadius: '50px',
+                  textDecoration: 'none',
+                  fontSize: '0.95rem',
+                  fontWeight: 600,
+                  boxShadow: '0 8px 24px rgba(37,211,102,0.35)',
+                  transition: 'all 0.25s ease',
+                  letterSpacing: '0.01em',
+                }}
+                onMouseEnter={e => { e.currentTarget.style.transform = 'translateY(-2px)'; e.currentTarget.style.boxShadow = '0 12px 28px rgba(37,211,102,0.45)'; }}
+                onMouseLeave={e => { e.currentTarget.style.transform = 'translateY(0)'; e.currentTarget.style.boxShadow = '0 8px 24px rgba(37,211,102,0.35)'; }}
+              >
+                {/* WhatsApp Icon */}
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347z"/>
+                  <path d="M12 2C6.477 2 2 6.477 2 12c0 1.821.486 3.53 1.337 5.006L2.001 22l5.13-1.322A9.956 9.956 0 0012 22c5.523 0 10-4.477 10-10S17.523 2 12 2zm0 18a7.96 7.96 0 01-4.065-1.112l-.292-.174-3.046.784.813-2.934-.19-.302A7.965 7.965 0 014 12c0-4.418 3.582-8 8-8s8 3.582 8 8-3.582 8-8 8z"/>
+                </svg>
+                Beritahu Kami Lewat WhatsApp
+              </a>
+            </div>
+
+            <p style={{ fontSize: '0.78rem', opacity: 0.55, lineHeight: 1.5, marginTop: '0.5rem' }}>
+              Tekan tombol di atas agar kami segera memproses<br/>kado digital kamu. ✨
+            </p>
+          </div>
+        )}
+
+
+      </div>
+      
+      <style jsx global>{`
+        @keyframes fadeIn {
+          from { opacity: 0; transform: translateY(10px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes spin {
+          0% { transform: rotate(0deg); }
+          100% { transform: rotate(360deg); }
+        }
+        @keyframes pulse-slow {
+          0%, 100% { opacity: 1; transform: scale(1); }
+          50% { opacity: 0.7; transform: scale(0.98); }
+        }
+      `}</style>
+
+      {/* --- AESTHETIC LOADING SCREEN --- */}
+      <AnimatePresence>
+        {submitting && (
+          <motion.div
+            initial={{ opacity: 0, backdropFilter: 'blur(0px)' }}
+            animate={{ opacity: 1, backdropFilter: 'blur(10px)' }}
+            exit={{ opacity: 0, backdropFilter: 'blur(0px)' }}
+            transition={{ duration: 0.5 }}
+            style={{
+              position: 'fixed', inset: 0, zIndex: 100,
+              background: `${currentTheme.bg}F2`, color: currentTheme.text,
+              display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center'
+            }}
+          >
+            <div style={{
+              width: '50px', height: '50px',
+              border: `3px solid ${currentTheme.text}30`,
+              borderTop: `3px solid ${currentTheme.text}`,
+              borderRadius: '50%',
+              animation: 'spin 1s cubic-bezier(0.68, -0.55, 0.265, 1.55) infinite'
+            }} />
+            <h3 style={{ 
+              marginTop: '2rem', fontSize: '1.25rem', fontWeight: 500, 
+              fontFamily: 'var(--font-serif)', fontStyle: 'italic',
+              animation: 'pulse-slow 2s ease-in-out infinite' 
+            }}>
+              Sedang Meramu Kenangan...
+            </h3>
+            <p style={{ fontSize: '0.85rem', opacity: 0.7, marginTop: '0.5rem' }}>
+              Memproses media dan cerita Anda dengan cinta
+            </p>
+          </motion.div>
+        )}
+
+        {/* --- PLAYLIST MODAL --- */}
+        {showPlaylistModal && (
+          <motion.div 
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }}
+            onClick={() => setShowPlaylistModal(false)}
+            style={{ 
+              position: 'fixed', inset: 0, zIndex: 200, background: 'rgba(0,0,0,0.4)', backdropFilter: 'blur(8px)',
+              display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem'
+            }}
+          >
+            <motion.div 
+              initial={{ scale: 0.95, y: 20, opacity: 0 }} animate={{ scale: 1, y: 0, opacity: 1 }} exit={{ scale: 0.95, y: 20, opacity: 0 }} transition={{ type: 'spring', damping: 25, stiffness: 300 }}
+              onClick={e => e.stopPropagation()}
+              style={{ 
+                background: currentTheme.bg, color: currentTheme.text, width: '100%', maxWidth: '420px', 
+                borderRadius: '24px', maxHeight: '85vh', display: 'flex', flexDirection: 'column',
+                boxShadow: '0 20px 40px rgba(0,0,0,0.2)', overflow: 'hidden', border: `1px solid ${currentTheme.text}20`
+              }}
+            >
+              {/* Header */}
+              <div style={{ padding: '1.5rem 1.5rem 1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: `1px solid ${currentTheme.text}10` }}>
+                <h3 style={{ fontSize: '1.2rem', fontWeight: 600, margin: 0 }}>Pilih Lagu Latar</h3>
+                <button onClick={() => setShowPlaylistModal(false)} style={{ background: 'rgba(0,0,0,0.05)', border: 'none', width: '32px', height: '32px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.2rem', color: 'inherit', cursor: 'pointer', transition: 'background 0.2s' }} onMouseEnter={e => e.currentTarget.style.background = 'rgba(0,0,0,0.1)'} onMouseLeave={e => e.currentTarget.style.background = 'rgba(0,0,0,0.05)'}>&times;</button>
+              </div>
+
+              {/* List */}
+              <div style={{ overflowY: 'auto', flex: 1, padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                {playlist.map((song, i) => {
+                  const songStr = `${song.title} - ${song.artist}`;
+                  const isSelected = tempSelectedMusic === songStr;
+                  return (
+                    <div 
+                      key={i} 
+                      onClick={() => setTempSelectedMusic(songStr)}
+                      style={{ 
+                        display: 'flex', alignItems: 'center', gap: '12px', padding: '0.75rem', 
+                        borderRadius: '16px', cursor: 'pointer', transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
+                        background: isSelected ? currentTheme.text : 'transparent',
+                        color: isSelected ? currentTheme.bg : currentTheme.text,
+                        border: `1px solid ${isSelected ? currentTheme.text : currentTheme.text + '20'}`
+                      }}
+                      onMouseEnter={e => { if(!isSelected) e.currentTarget.style.background = 'rgba(0,0,0,0.03)' }}
+                      onMouseLeave={e => { if(!isSelected) e.currentTarget.style.background = 'transparent' }}
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={song.coverUrl} alt="" style={{ width: '52px', height: '52px', borderRadius: '10px', objectFit: 'cover', border: `1px solid ${currentTheme.text}20`, boxShadow: isSelected ? '0 4px 12px rgba(0,0,0,0.3)' : 'none' }} />
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontSize: '1rem', fontWeight: 600, color: 'inherit' }}>{song.title}</div>
+                        <div style={{ fontSize: '0.8rem', opacity: isSelected ? 0.9 : 0.7, color: 'inherit' }}>{song.artist}</div>
+                      </div>
+                      {isSelected && (
+                        <div style={{ marginRight: '0.5rem', display: 'flex', alignItems: 'center' }}>
+                          <CheckCircle2 size={20} strokeWidth={2} />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Footer / Actions */}
+              <div style={{ padding: '1rem 1.5rem 1.5rem', borderTop: `1px solid ${currentTheme.text}10`, background: `linear-gradient(to bottom, transparent, ${currentTheme.bg} 20%)` }}>
+                <button 
+                  onClick={() => {
+                    if(tempSelectedMusic) {
+                      update('music', tempSelectedMusic);
+                      setShowPlaylistModal(false);
+                    }
+                  }}
+                  disabled={!tempSelectedMusic}
+                  style={{
+                    width: '100%', background: currentTheme.text, color: currentTheme.bg, border: 'none', 
+                    padding: '1rem', borderRadius: '16px', fontSize: '1rem', fontWeight: 600, 
+                    cursor: tempSelectedMusic ? 'pointer' : 'not-allowed', opacity: tempSelectedMusic ? 1 : 0.5,
+                    transition: 'all 0.2s', boxShadow: tempSelectedMusic ? '0 8px 20px rgba(0,0,0,0.15)' : 'none'
+                  }}
+                  onMouseDown={e => { if(tempSelectedMusic) e.currentTarget.style.transform = 'scale(0.98)' }}
+                  onMouseUp={e => { if(tempSelectedMusic) e.currentTarget.style.transform = 'scale(1)' }}
+                >
+                  {tempSelectedMusic ? 'Pilih Lagu Ini' : 'Pilih lagu terlebih dahulu'}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

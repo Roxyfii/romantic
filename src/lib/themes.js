@@ -1,0 +1,67 @@
+export const themes = {
+  'vintage-burgundy': {
+    name: 'Vintage Burgundy',
+    bg: '#2D141E',
+    surface: '#401C2B',
+    text: '#FDE8E9',
+    textMuted: '#D1A7B1',
+    accent: '#E2859B',
+    particle: '#D1A7B1',
+  },
+  'classic-light': {
+    name: 'Classic Light',
+    bg: '#FDFAF5',           // warm ivory — richer than plain white
+    surface: '#F5EEE4',      // soft parchment
+    text: '#1C1410',         // deep warm brown
+    textMuted: '#7A6659',    // muted walnut
+    accent: '#B07D4E',       // warm antique gold
+    particle: '#DEC4A8',     // sand blush
+  },
+  'midnight-rose': {
+    name: 'Midnight Rose',
+    bg: '#0A0408',           // near-black with warm undertone
+    surface: '#1A0B12',      // deep burgundy-black
+    text: '#FAF0F2',         // soft warm white
+    textMuted: '#C4949E',    // rose mist
+    accent: '#E84D72',       // vivid rose
+    particle: '#7A1F36',     // deep ruby glow
+  },
+  'ocean-breeze': {
+    name: 'Ocean Breeze',
+    bg: '#071520',           // deep ocean navy
+    surface: '#0D2235',      // dark sapphire
+    text: '#E8F4FD',         // pale ice
+    textMuted: '#7EB8D4',    // ocean mist
+    accent: '#4FB8D8',       // sky teal
+    particle: '#1A5E80',     // deep tide
+  },
+  'blush-pink': {
+    name: 'Blush Pink',
+    bg: '#FFE4E8',           // distinctly pink background
+    surface: '#FFD1DA',      // darker pink surface
+    text: '#6B1C2F',         // deep maroon/rose text
+    textMuted: '#AD536A',    // muted rose text
+    accent: '#E1496D',       // vivid pink accent
+    particle: '#FFA6B9',     // bright pink glow
+  },
+  'midnight-blue': {
+    name: 'Midnight Blue',
+    bg: '#050C1A',           // darkest navy
+    surface: '#0A1628',      // rich indigo-blue
+    text: '#EEF3FF',         // cool white
+    textMuted: '#8CA8D4',    // slate blue
+    accent: '#3B82F6',       // bright blue
+    particle: '#1B3A6B',     // deep cobalt glow
+  },
+  'velvet-purple': {
+    name: 'Velvet Purple',
+    bg: '#120818',           // blackened plum
+    surface: '#1E0E2C',      // deep violet
+    text: '#F5EFFF',         // pale lavender white
+    textMuted: '#B89FD8',    // soft iris
+    accent: '#A855F7',       // bright purple
+    particle: '#4A1282',     // deep amethyst glow
+  },
+};
+
+export const defaultTheme = 'vintage-burgundy';
